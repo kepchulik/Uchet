@@ -100,7 +100,7 @@ def novaya_stroka(baza, obnovit, oblast, tablitsa=None, inventarnyy_nomer=None):
                 if (oshibka.diag.constraint_name not in ('vt_inventory', 'equipment_inventory_num_key')
                         or znacheniya['inventory_num'] != inventarnyy_nomer):
                     raise
-                inventarnyy_nomer = sleduyushchiy_nomer([znacheniya], baza.zdanie)
+                inventarnyy_nomer = sleduyushchiy_nomer([znacheniya], baza.zdanie, getattr(baza, 'stantsiya', 1))
                 forma.polya['inventory_num'][0].text = inventarnyy_nomer
                 raise ValueError('Предложенный номер уже занят. Проверьте новый номер и сохраните строку ещё раз.') from None
         oblast.chernovik = False

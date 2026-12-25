@@ -110,14 +110,17 @@ def proverit_parol(parol):
         raise ValueError('Пароль должен содержать минимум 8 символов.')
 
 
-def sleduyushchiy_nomer(stroki, zdanie=0):
+def sleduyushchiy_nomer(stroki, zdanie=0, stantsiya=1):
     naibolshiy = None
-    prefiks = f'ИНВ-З{zdanie}-' if zdanie else 'ИНВ-'
+    prefiks = f'УД-{stantsiya}-' if stantsiya > 1 else 'ИНВ-'
+    if zdanie:
+        prefiks += f'З{zdanie}-'
     for stroka in stroki:
         nomer = stroka['inventory_num'].strip()
-        if zdanie and not re.fullmatch(prefiks + r'[0-9]+', nomer.upper()):
-            continue
-        if not zdanie and re.match(r'ИНВ-З[0-9]+-', nomer.upper()):
+        if zdanie or stantsiya > 1:
+            if not re.fullmatch(prefiks + r'[0-9]+', nomer.upper()):
+                continue
+        elif re.match(r'УД-|ИНВ-З[0-9]+-', nomer.upper()):
             continue
         sovpadenie = re.fullmatch(r'(.*?)([0-9]+)([^0-9]*)', nomer)
         if sovpadenie:

@@ -62,8 +62,7 @@ class Ekrany:
         stroki = [zapis for zapis in dostupnye if podhodit(zapis, filtry)]
         vid_otcheta = filtry.get('kind')
         if not vid_otcheta:
-            nomera = [zapis for zapis in dostupnye if not zapis['inventory_num'].startswith('УД-')]
-            self.novyy_nomer = sleduyushchiy_nomer(nomera, self.baza.zdanie)
+            self.novyy_nomer = sleduyushchiy_nomer(dostupnye, self.baza.zdanie, getattr(self.baza, 'stantsiya', 1))
         self.rezultaty.clear_widgets()
         svodka = blok(self.rezultaty, vysota=38)
         nadpis(svodka, itogi(stroki), 36, 14, SERYY, True)

@@ -26,6 +26,7 @@ from svyaz import BEZ_NASTROYKI, BEZ_SETI, OSHIBKA, V_SETI, BazaUcheta
 
 
 class Uchet(App):
+    obmen_na_seans = None
     title = 'Система учета средств вычислительной техники и оргтехники'
 
     def build(self):
@@ -125,7 +126,7 @@ class Uchet(App):
 
         def voyti():
             try:
-                baza = BazaUcheta(login.text.strip(), parol.text)
+                baza = BazaUcheta(login.text.strip(), parol.text, self.obmen_na_seans)
             finally:
                 parol.text = ''
                 parol.reset_undo()
@@ -155,6 +156,8 @@ class Uchet(App):
                     '\nДля проверки запустите nastroyka.bat. '
                     'Выберите пункт 3 (Обмен), затем пункт 1 (проверка подключений).'
                 )
+        if self.obmen_na_seans and opisanie:
+            opisanie += '\nОбмен включён до закрытия программы. Для повторного запуска выберите 3, затем 4 в nastroyka.bat.'
         soobshchenie(
             opisanie or 'Проверяем соединение и сверяем данные. Вы можете продолжать работу.',
             zagolovok=sostoyanie,

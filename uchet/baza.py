@@ -168,6 +168,9 @@ class Baza:
         )
         try:
             self.zdanie = self.dostup()
+            self.stantsiya = 1
+            if self.soedinenie.execute("SELECT to_regprocedure('vt.station()') AS f").fetchone()['f']:
+                self.stantsiya = self.soedinenie.execute('SELECT vt.station() AS n').fetchone()['n']
             proverka = self.soedinenie.execute(
                 "SELECT to_regprocedure('vt.transfer_warehouses()') IS NOT NULL AS ready"
             ).fetchone()

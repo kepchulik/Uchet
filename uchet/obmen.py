@@ -284,8 +284,19 @@ def podgotovit_lokalnuyu(lokalnaya):
 
 
 def proverit_privyazku(server, privyazka):
-    na_servere = server.execute('SELECT * FROM uchet_dlgx.sync_meta WHERE single FOR UPDATE').fetchone()
-    if not na_servere or na_servere['pair_id'] != privyazka['pair_id'] or na_servere['format_version'] != 1:
+    osnovnaya = server.execute('SELECT * FROM uchet_dlgx.sync_meta WHERE single FOR UPDATE').fetchone()
+    if not osnovnaya or osnovnaya['format_version'] != 1:
+        raise ValueError('Неизвестный формат обмена на сервере.')
+    if privyazka.get('station'):
+        if osnovnaya['pair_id'] != privyazka['main_pair']:
+            raise ValueError('Подключена другая серверная база. Обмен отменён.')
+        na_servere = server.execute("""
+            SELECT * FROM uchet_dlgx.sync_clients
+            WHERE client_id=%s AND station=%s FOR UPDATE
+        """, (privyazka['pair_id'], privyazka['station'])).fetchone()
+    else:
+        na_servere = osnovnaya if osnovnaya['pair_id'] == privyazka['pair_id'] else None
+    if not na_servere:
         raise ValueError('На сервере уже есть другая копия проекта. Перезапись отменена.')
     metka = privyazka['marker']
     obmen_prervan = na_servere['pending'] and na_servere['previous_marker'] == metka
@@ -294,6 +305,95 @@ def proverit_privyazku(server, privyazka):
             'Метки последнего обмена не совпали. Проверьте, не восстановлена ли одна из баз из старой копии. Обмен остановлен.'
         )
     return na_servere
+
+
+def nastroit_kody(lokalnaya, stantsiya, tablitsy):
+    nachalo = 1_000_000_000 + (stantsiya - 2) * 1_000_000
+    konets = nachalo + 999_999
+    for imya, pole in TABLITSY.items():
+        if imya == 'room_type':
+            continue
+        if any(nachalo <= kod <= konets for kod in tablitsy[imya]):
+            raise ValueError('На сервере уже есть записи с кодами нового компьютера. Подключение отменено.')
+        lokalnaya.execute(
+            f'ALTER SEQUENCE public.{imya}_{pole}_seq MINVALUE {nachalo} MAXVALUE {konets} '
+            f'START WITH {nachalo} RESTART WITH {nachalo} NO CYCLE'
+        )
+
+
+def zagruzit_na_novyy_pk(lokalnaya, server):
+    with lokalnaya.transaction(), server.transaction():
+        osnovnaya = server.execute('SELECT * FROM uchet_dlgx.sync_meta WHERE single FOR UPDATE').fetchone()
+        if not osnovnaya or osnovnaya['format_version'] != 1 or not osnovnaya['marker'] or osnovnaya['pending']:
+            raise ValueError('Сначала завершите обмен на основном компьютере.')
+        zablokirovat_tablitsy(server, 'uchet_dlgx')
+        zablokirovat_tablitsy(lokalnaya, 'public')
+        lokalnaya.execute('LOCK TABLE public.user_account IN SHARE ROW EXCLUSIVE MODE')
+        if proverit_lokalnuyu(lokalnaya):
+            raise ValueError('Настройки изменились. Повторите подключение.')
+        mestnye = snimok(lokalnaya, 'public')
+        dannye = snimok(server, 'uchet_dlgx')
+        if not dannye:
+            raise ValueError('На сервере нет данных. Загрузка отменена.')
+        obrazets = '2f6aeea667b58809336d3d2e2d14affb1825013243fd209a7bef3850e43015ab'
+        if kontrolnye_summy({'start': mestnye})['start'] != obrazets and mestnye != dannye:
+            raise ValueError(
+                'В локальной базе уже есть свои изменения. Чтобы их не потерять, подключение остановлено. '
+                'Для новой установки настройте обмен сразу после создания базы.'
+            )
+        itog = razlozhit_po_tablitsam(dannye)
+        for polzovatel in lokalnaya.execute('SELECT employee_id, building_id, role_id FROM public.user_account'):
+            sotrudnik = itog['employee'].get(polzovatel['employee_id'])
+            spetsialist = polzovatel['role_id'] == 2
+            if not sotrudnik or (spetsialist and (
+                sotrudnik['employee_role'] != 'Специалист по учету'
+                or polzovatel['building_id'] not in itog['building']
+            )):
+                raise ValueError('На сервере нет сотрудника или здания для локального логина. Загрузка отменена.')
+        proverit_dannye(itog, itog, itog)
+        server.execute("""
+            CREATE TABLE IF NOT EXISTS uchet_dlgx.sync_clients (
+                client_id uuid PRIMARY KEY,
+                station integer UNIQUE NOT NULL CHECK (station BETWEEN 2 AND 1001),
+                marker uuid NOT NULL,
+                previous_marker uuid,
+                pending boolean NOT NULL DEFAULT false
+            );
+            REVOKE ALL ON uchet_dlgx.sync_clients FROM PUBLIC
+        """)
+        stantsiya = server.execute("""
+            SELECT coalesce(max(station),1)+1 AS n FROM uchet_dlgx.sync_clients
+        """).fetchone()['n']
+        if stantsiya > 1001:
+            raise ValueError('Нет свободных диапазонов кодов для нового компьютера.')
+        nastroit_kody(lokalnaya, stantsiya, itog)
+        if mestnye != dannye:
+            bylo = razlozhit_po_tablitsam(mestnye)
+            tolko_spravochniki = dict(itog)
+            for imya in TABLITSY_ISTORII | {'equipment'}:
+                tolko_spravochniki[imya] = {}
+            primenit_izmeneniya(lokalnaya, 'public', bylo, tolko_spravochniki)
+            primenit_izmeneniya(lokalnaya, 'public', tolko_spravochniki, itog)
+        if snimok(lokalnaya, 'public') != dannye:
+            raise ValueError('Контрольное сравнение не прошло. Загрузка отменена.')
+        podgotovit_lokalnuyu(lokalnaya)
+        lokalnaya.execute("""
+            ALTER TABLE vt.sync_state ADD COLUMN station int, ADD COLUMN main_pair uuid,
+                ADD COLUMN session_only boolean NOT NULL DEFAULT true;
+            CREATE FUNCTION vt.station() RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER
+            SET search_path=pg_catalog,pg_temp AS $$ SELECT station FROM vt.sync_state WHERE single $$;
+            REVOKE ALL ON FUNCTION vt.station() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION vt.station() TO vt_admin,vt_staff
+        """)
+        metka = uuid4()
+        kod = lokalnaya.execute("""
+            UPDATE vt.sync_state SET marker=%s, baseline=%s, last_sync=now(), station=%s, main_pair=%s
+            WHERE single RETURNING pair_id
+        """, (metka, Jsonb(kontrolnye_summy(dannye)), stantsiya, osnovnaya['pair_id'])).fetchone()['pair_id']
+        server.execute("""
+            INSERT INTO uchet_dlgx.sync_clients(client_id, station, marker) VALUES (%s,%s,%s)
+        """, (kod, stantsiya, metka))
+    return 0, len(dannye)
 
 
 def podgotovit_server(server, kod_pary):
@@ -333,11 +433,13 @@ def sverit(lokalnaya, server, nastroit=False, resheniya=None):
         if not svedeniya['can_setup']:
             raise ValueError('Для создания схемы uchet_dlgx требуется право CREATE в удалённой базе.')
         podgotovit_lokalnuyu(lokalnaya)
+    elif svedeniya['owned'] and nastroit and not proverit_lokalnuyu(lokalnaya):
+        return zagruzit_na_novyy_pk(lokalnaya, server)
     elif not svedeniya['owned'] or not proverit_lokalnuyu(lokalnaya):
         raise ValueError('Схема uchet_dlgx уже занята или эта локальная база не привязана к ней.')
     with lokalnaya.transaction():
         privyazka = lokalnaya.execute(
-            'SELECT pair_id,marker,baseline FROM vt.sync_state WHERE single FOR UPDATE'
+            'SELECT * FROM vt.sync_state WHERE single FOR UPDATE'
         ).fetchone()
         if not privyazka:
             raise ValueError('Не найдена привязка баз. Обмен отменён.')
@@ -347,6 +449,10 @@ def sverit(lokalnaya, server, nastroit=False, resheniya=None):
             if pervyy_zapusk:
                 podgotovit_server(server, privyazka['pair_id'])
             na_servere = proverit_privyazku(server, privyazka)
+            if privyazka.get('station'):
+                metadannye, pole = 'sync_clients', 'client_id'
+            else:
+                metadannye, pole = 'sync_meta', 'pair_id'
             novye_summy, otpravleno, polucheno = perenesti_dannye(
                 lokalnaya, server, privyazka, pervyy_zapusk, resheniya or {}
             )
@@ -355,8 +461,8 @@ def sverit(lokalnaya, server, nastroit=False, resheniya=None):
             if est_izmeneniya:
                 metka = uuid4()
                 server.execute(
-                    'UPDATE uchet_dlgx.sync_meta SET marker=%s, previous_marker=%s, pending=true WHERE single',
-                    (metka, privyazka['marker']),
+                    f'UPDATE uchet_dlgx.{metadannye} SET marker=%s, previous_marker=%s, pending=true WHERE {pole}=%s',
+                    (metka, privyazka['marker'], privyazka['pair_id']),
                 )
                 lokalnaya.execute(
                     'UPDATE vt.sync_state SET marker=%s, baseline=%s, last_sync=now() WHERE single',
@@ -364,6 +470,7 @@ def sverit(lokalnaya, server, nastroit=False, resheniya=None):
                 )
     if est_izmeneniya or na_servere['pending']:
         server.execute(
-            'UPDATE uchet_dlgx.sync_meta SET pending=false WHERE marker=%s AND pending', (metka,)
+            f'UPDATE uchet_dlgx.{metadannye} SET pending=false WHERE {pole}=%s AND marker=%s AND pending',
+            (privyazka['pair_id'], metka),
         )
     return otpravleno, polucheno

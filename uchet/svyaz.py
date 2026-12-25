@@ -8,7 +8,7 @@ from time import monotonic
 
 import psycopg
 
-from baza import ISTORIYA, KOREN, TEHNIKA, Baza, chitat_spravochniki, nastroyki, podklyuchit
+from baza import ISTORIYA, KOREN, TEHNIKA, Baza, chitat_spravochniki, nastroyki, parametry, podklyuchit
 from obmen import Konflikt, sverit
 
 V_SETI = 'Удалённая БД'
@@ -286,12 +286,12 @@ class Svyaz:
 
 
 class BazaUcheta(Baza):
-    def __init__(self, login, parol):
+    def __init__(self, login, parol, obmen_na_seans=None):
         self.oshibka_nastroyki = ''
-        super().__init__(login, parol)
+        nabor = obmen_na_seans[0] if obmen_na_seans else nastroyki()
+        super().__init__(login, parol, parametry(nabor, 'database'))
         try:
-            nabor = nastroyki()
-            dostup = prochitat(nabor)
+            dostup = obmen_na_seans[1] if obmen_na_seans else prochitat(nabor)
             if dostup:
                 self.svyaz = Svyaz(nabor, dostup, self.zdanie)
         except (ValueError, KeyError) as oshibka:

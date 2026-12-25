@@ -102,6 +102,7 @@ def sozdat_bazu(nabor, parol):
     print('База установлена. Сохраните пароли в надёжном месте. Они выводятся только один раз.')
     for zapis in zapisi:
         print(zapis['login_name'], zapis['initial_password'])
+    print('Если база уже есть на сервере, до ввода данных запустите nastroyka.bat и выберите 3, затем 2 или 4.')
     print('Для входа откройте start.bat.')
 
 
@@ -223,11 +224,12 @@ def menyu(nabor):
         'Проверить подключения без изменений',
         'Включить или заново настроить автоматический обмен',
         'Сверить данные и разрешить конфликты',
+        'Запустить с обменом до закрытия программы на дополнительном ПК',
     )
     if rezhim == '0':
         return 0
-    if rezhim not in ('1', '2', '3'):
-        print('Выберите пункт меню от 0 до 3.')
+    if rezhim not in ('1', '2', '3', '4'):
+        print('Выберите пункт меню от 0 до 4.')
         return 1
     etap = 'Локальная база'
     try:
@@ -243,12 +245,21 @@ def menyu(nabor):
                 print('Удалённая база доступна:', svedeniya['name'], 'PostgreSQL', svedeniya['version'])
                 if rezhim == '1':
                     pokazat_sostoyanie(privyazana, svedeniya)
-                elif rezhim == '2':
+                elif rezhim in ('2', '4'):
                     etap = 'Настройка'
-                    nastroit_obmen(nabor, lokalnaya, server, parol_servera, svedeniya)
+                    dostup = nastroit_obmen(nabor, lokalnaya, server, parol_servera, svedeniya, rezhim == '4')
                 else:
                     etap = 'Сверка'
                     sverit_vruchnuyu(lokalnaya, server)
+        if rezhim == '4':
+            del lokalny_parol, parol_servera
+            from main import Uchet
+            okno = Uchet()
+            okno.obmen_na_seans = nabor, dostup
+            try:
+                okno.run()
+            finally:
+                okno.obmen_na_seans = None
     except (psycopg.Error, ValueError, OSError, KeyError) as oshibka:
         print(etap + '.', svyaz.obyasnit(oshibka))
         return 1
@@ -259,30 +270,59 @@ def pokazat_sostoyanie(privyazana, svedeniya):
     print('Локальная таблица обмена:', 'есть' if privyazana else 'пока отсутствует')
     print('Схема uchet_dlgx:', 'есть' if svedeniya['present'] else 'пока отсутствует')
     print('Право CREATE в удалённой базе:', 'есть' if svedeniya['can_setup'] else 'нет')
+    if not privyazana and svedeniya['present'] and svedeniya['owned']:
+        print('Для загрузки на новый компьютер выберите 2 (постоянно) или 4 (на один запуск).')
     if svedeniya['present'] and not svedeniya['owned']:
         print('Схема принадлежит другому пользователю. Обмен запрещён.')
 
 
-def nastroit_obmen(nabor, lokalnaya, server, parol_servera, svedeniya):
+def nastroit_obmen(nabor, lokalnaya, server, parol_servera, svedeniya, na_seans=False):
+    if na_seans and not svedeniya['present']:
+        raise ValueError('На сервере нет рабочей схемы. Сначала настройте обмен на основном ПК через пункт 2.')
+    if na_seans and proverit_lokalnuyu(lokalnaya):
+        sostoyanie = lokalnaya.execute('SELECT * FROM vt.sync_state WHERE single').fetchone()
+        if not sostoyanie or not sostoyanie.get('session_only'):
+            raise ValueError('На этом ПК уже настроен постоянный обмен. Откройте start.bat.')
     if not svedeniya['present'] and not svedeniya['can_setup']:
         raise ValueError('Попросите администратора удалённого сервера разрешить создание схемы в базе данных.')
     if svedeniya['present'] and not svedeniya['owned']:
         raise ValueError('Схема uchet_dlgx принадлежит другому пользователю. Обмен отменён.')
     print('Закройте приложение перед настройкой. Настройку выполняет владелец локальной базы данных.')
+    novyy_pk = svedeniya['present'] and not proverit_lokalnuyu(lokalnaya)
+    if novyy_pk:
+        print('На сервере уже есть база. Подключается дополнительный компьютер.')
+        print('Данные с сервера заменят только исходные демонстрационные записи на этом ПК.')
+        print('Если в локальной базе уже есть свои изменения, загрузка будет отменена.')
     print('Сверяются 12 таблиц, включая ФИО, даты рождения и историю техники.')
     print('Для проверки используйте тестовые данные. Логины и пароли пользователей останутся локально.')
     print('Для фонового обмена будет настроена отдельная локальная роль.')
-    print('Пароль этой роли и пароль сервера будут сохранены в диспетчере учётных данных Windows.')
-    print('Используйте только свой доверенный профиль Windows. Пароль postgres не сохраняется.')
+    if na_seans:
+        print('До закрытия программы изменения передаются в обе стороны, включая удаления.')
+        print('Пароли обмена не сохраняются в Windows. Локальная копия данных останется на компьютере.')
+    else:
+        print('Пароль этой роли и пароль сервера будут сохранены в диспетчере учётных данных Windows.')
+        print('Используйте только свой доверенный профиль Windows. Пароль postgres не сохраняется.')
     if input('Для включения автоматического обмена введите ДА: ').strip().upper() != 'ДА':
         raise ValueError('Настройка отменена.')
-    svyaz.dispetcher_windows()
+    if not na_seans:
+        svyaz.dispetcher_windows()
     sverit_vruchnuyu(lokalnaya, server, True)
     with lokalnaya.transaction():
+        sostoyanie = lokalnaya.execute('SELECT * FROM vt.sync_state WHERE single FOR UPDATE').fetchone()
+        if na_seans and not sostoyanie.get('session_only'):
+            raise ValueError('Уже настроен постоянный обмен. Откройте start.bat.')
         login, parol = sozdat_rol(lokalnaya, nabor)
-        svyaz.sohranit(nabor, login, parol, parol_servera)
+        if not na_seans:
+            if sostoyanie.get('session_only'):
+                lokalnaya.execute('UPDATE vt.sync_state SET session_only=false WHERE single')
+            svyaz.sohranit(nabor, login, parol, parol_servera)
     with podklyuchit(nabor, parol, False, login=login) as sluzhebnaya:
         sverit(sluzhebnaya, server)
+    if novyy_pk:
+        print('Данные сервера загружены. Для входа используйте пароли, выданные на этом компьютере.')
+    if na_seans:
+        print('Обмен настроен до закрытия программы. Дождитесь появления окна входа.')
+        return login, parol, parol_servera
     print('Обмен настроен. Закройте это окно и откройте start.bat.')
     print('Вводите обычный локальный логин и пароль. Выбор базы автоматический.')
 
